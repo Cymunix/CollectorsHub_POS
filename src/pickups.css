@@ -12,3 +12,6 @@
 .pos-pickups .missing-form input{width:85px}
 .pos-pickups .missing-stock summary{font-weight:700;cursor:pointer}
 .pos-pickups .missing-stock div{border-top:1px solid #dfbb7c;padding:8px 0}
+
+.pos-pickups .extension-form{background:#e8f5f2;border:1px solid #86bdb3;border-radius:10px;padding:14px;margin:10px 0}
+.pos-pickups .extension-form span{flex-basis:100%}

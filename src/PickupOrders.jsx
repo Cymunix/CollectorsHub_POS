@@ -70,6 +70,30 @@ function Tender({order:o,run,busy,checkout,roundCash,location,canPay}) {
   </form>
 }
 
+const formatDeadline = value => new Date(value).toLocaleString('en-CA',{
+  year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'
+})
+
+function ExtendPickup({order,busy,extend}) {
+  const [open,setOpen] = useState(false)
+  const [hours,setHours] = useState(24)
+  if (!['requested','ready'].includes(order.status) || order.extension_count==null || Date.parse(order.expires_at)<=Date.now()) return null
+  if (!open) return <button disabled={busy} onClick={()=>setOpen(true)}>Extend pickup</button>
+  const next = Date.parse(order.expires_at) + hours*3600000
+  return <form className="extension-form" onSubmit={e=>{
+    e.preventDefault()
+    if (!busy) extend(order,hours)
+  }}>
+    <label>Extra time from current deadline <select disabled={busy} value={hours} onChange={e=>setHours(Number(e.target.value))}>
+      {[24,48,72].map(n=><option value={n} key={n}>+{n} hours</option>)}
+    </select></label>
+    <strong aria-live="polite">New deadline · {formatDeadline(next)}</strong>
+    <span>Stock stays held. The customer will receive an email with the new deadline.</span>
+    <button disabled={busy}>Confirm extension</button>
+    <button type="button" disabled={busy} onClick={()=>setOpen(false)}>Cancel</button>
+  </form>
+}
+
 function MissingItem({order,line,busy,remove}) {
   const [editing,setEditing] = useState(false)
   const [qty,setQty] = useState('1')
@@ -99,13 +123,23 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
     if (busy) return
     setBusy(true)
     setMessage('')
-    try { setMessage(await action() || '') }
+    try {
+      const result = await action()
+      setMessage(typeof result === 'string' ? result : '')
+    }
     catch(e) {setMessage((payment?'Payment unconfirmed. Check Transactions and terminal before retrying. Do not charge again. ':'')+e.message)}
     finally {await refresh();setBusy(false)}
   }
   async function rpc(name,args) {
-    const {error} = await supabase.rpc(name,{p_location_id:locationId,...args})
+    const {data:result,error} = await supabase.rpc(name,{p_location_id:locationId,...args})
     if (error) throw error
+    return result
+  }
+  function extend(order,hours) {
+    run(async()=>{
+      const deadline=await rpc('extend_store_pickup',{p_id:order.id,p_expected_deadline:order.expires_at,p_hours:hours})
+      return 'Pickup '+order.code+' extended to '+formatDeadline(deadline)
+    })
   }
   function remove(order,line,units) {
     run(async()=>{
@@ -169,7 +203,8 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
           <MissingItem key={o.removed_lines.length} order={o} line={l} busy={busy} remove={remove}/>}
       </div>)}
       {o.removed_lines?.map((l,i)=><p key={i}>Removed · {l.units} × {l.item_name} · No charge</p>)}
-      {active(o) && <p>{o.branch_name} · Pickup deadline {new Date(o.expires_at).toLocaleString()}</p>}
+      {active(o) && <p>{o.branch_name} · Pickup deadline {formatDeadline(o.expires_at)}{o.extension_count>0 && ' · Extended '+o.extension_count+'×'}</p>}
+      <ExtendPickup key={o.expires_at} order={o} busy={busy} extend={extend}/>
       {o.status==='requested' && <button disabled={busy} onClick={()=>change(o,'ready')}>Mark ready</button>}
       {o.status==='ready' && <button disabled={!canPay || busy} onClick={()=>change(o,'collect')}>Start checkout</button>}
       {['requested','ready'].includes(o.status) && <button disabled={busy} onClick={()=>change(o,'decline')}>Decline</button>}
