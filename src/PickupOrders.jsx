@@ -3,6 +3,8 @@ import {supabase} from './lib/supabaseClient'
 import './pickups.css'
 import {pickupAlerts,ringPickup} from './lib/pickupAlerts'
 
+const lines = order => order.lines || [order]
+const subtotalOf = order => Number(order.order_subtotal ?? (order.units*order.unit_price).toFixed(2))
 const active = o => ['requested','ready','collecting'].includes(o.status)
 const money = n => '$'+Number(n).toFixed(2)
 export function usePickupQueue(session) {
@@ -13,7 +15,8 @@ export function usePickupQueue(session) {
   const refresh = useCallback(async()=>{
     if (!locationId) return
     const id = ++seq.current
-    const {data,error} = await supabase.rpc('pickup_queue',{p_location_id:locationId})
+    let {data,error} = await supabase.rpc('pickup_queue_v2',{p_location_id:locationId})
+    if (error?.code==='PGRST202') ({data,error}=await supabase.rpc('pickup_queue',{p_location_id:locationId}))
     if (seq.current !== id) return
     if (!error && data?.orders) notify(data.orders)
     setResult({session,data,error})
@@ -32,7 +35,7 @@ function Tender({order:o,run,busy,checkout,roundCash,location,canPay}) {
   const [method,setMethod] = useState('cash')
   const [input,setInput] = useState('')
   const cash = method==='cash'
-  const subtotal = +(o.units*o.unit_price).toFixed(2)
+  const subtotal = subtotalOf(o)
   const tax = Number(o.tax)
   const total = +(subtotal+tax).toFixed(2)
   const due = cash ? roundCash(total) : total
@@ -43,9 +46,9 @@ function Tender({order:o,run,busy,checkout,roundCash,location,canPay}) {
     await run(async()=>{
       const sale = await checkout({
         pickupId:o.id,type:'sale',customer:{guest:true,name:'Guest'},status:'complete',
-        items:[{id:o.inventory_id,inventoryId:o.inventory_id,catalogItemId:o.catalog_item_id,name:o.item_name,
-          sku:o.sku,condition:o.item_condition,grade:o.grade,certificationNumber:o.cert_number,direction:'outgoing',
-          quantity:o.units,unitPrice:Number(o.unit_price),discountTotal:0,total:subtotal}],
+        items:lines(o).map(line=>({id:line.inventory_id,inventoryId:line.inventory_id,catalogItemId:line.catalog_item_id,name:line.item_name,
+          sku:line.sku,condition:line.item_condition,grade:line.grade,certificationNumber:line.cert_number,direction:'outgoing',
+          quantity:line.units,unitPrice:Number(line.unit_price),discountTotal:0,total:+(line.units*line.unit_price).toFixed(2)})),
         subtotal,discounts:0,itemDiscounts:0,tax,total,netDue:total,taxLabel: [location.tax_label_1,location.tax_label_2].filter(Boolean).join(' + ') || 'Tax',
         taxRate:Number(location.tax_rate_1||0)+Number(location.tax_rate_2||0),
         payments:[{method,amount:total,tendered:cash?Number(input):total,changeDue,cashRounding:+(due-total).toFixed(2),
@@ -90,7 +93,7 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
     if (action==='reopen' && !window.confirm('Confirm no payment was taken before returning to Ready.')) return
     run(()=>rpc('change_pickup',{p_id:o.id,p_action:action}))
   }
-  const orders = (data?.orders||[]).filter(o=>[o.code,o.pickup_name,o.item_name,o.sku].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+  const orders = (data?.orders||[]).filter(o=>[o.code,o.pickup_name,...lines(o).flatMap(l=>[l.item_name,l.sku,l.cert_number])].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a,b)=>Number(active(b))-Number(active(a)))
   return <section className="pos-pickups">
     <h1>Pickups · {location?.location_name}</h1>
@@ -100,14 +103,24 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
       <button onClick={ringPickup}>Test sound</button>
       {data?.manager && location?.id===locationId && <button disabled={busy} onClick={()=>run(()=>rpc('pickup_queue',{p_enable:!data.enabled}))}>
         {data.enabled?'Pause new reservations':'Enable reservations here'}</button>}</div>
+    {data?.manager && typeof data.multi==='boolean' && location?.id===locationId && <div>
+      <button disabled={busy} onClick={()=>{
+        if (!data.multi && !window.confirm('Have all registers at this branch been updated for multi-item pickups?')) return
+        run(()=>rpc('pickup_queue_v2',{p_multi:!data.multi}))
+      }}>{data.multi?'Switch to single-item only':'Enable multi-item pickups'}</button>
+      <span>{data.multi?'Multi-item baskets enabled':'One listing per reservation'}</span>
+    </div>}
     {data && <p>{data.live?'Accepting 48-hour reservations.':data.enabled?'Inactive. Check Storefront visibility and pickup service.':'New reservations paused.'} Showing open orders and the last day of activity.</p>}
     {!canPay && <p>Open the register and load branch details before taking payment.</p>}
     {message && <p role="status">{message}</p>}
     {error ? <p role="alert">Queue unavailable. Check your connection and refresh.</p> : !data ? <p>Loading…</p> : !orders.length && <p>No matching pickups.</p>}
     {orders.map(o=><article key={o.id}>
       <div><strong>{o.code} · {o.pickup_name}</strong><b>{o.status.toUpperCase()} {o.sale_number}</b></div>
-      <h3>{o.units} × {o.item_name} · {money(o.unit_price*o.units)} before tax</h3>
-      <p>{[o.sku,o.item_condition,o.grading_company,o.grade,o.cert_number].filter(Boolean).join(' · ')}</p>
+      <h3>{money(subtotalOf(o))} before tax · {lines(o).length} {lines(o).length===1?'listing':'listings'}</h3>
+      {lines(o).map(l=><div key={l.inventory_id || o.id}>
+        <strong>{l.units} × {l.item_name} · {money(l.unit_price*l.units)}</strong>
+        <span>{[l.sku,l.item_condition,l.grading_company,l.grade,l.cert_number].filter(Boolean).join(' · ')}</span>
+      </div>)}
       {active(o) && <p>{o.branch_name} · Pickup deadline {new Date(o.expires_at).toLocaleString()}</p>}
       {o.status==='requested' && <button disabled={busy} onClick={()=>change(o,'ready')}>Mark ready</button>}
       {o.status==='ready' && <button disabled={!canPay || busy} onClick={()=>change(o,'collect')}>Start checkout</button>}
