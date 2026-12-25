@@ -16,6 +16,7 @@ import BuybackRulesModal from './BuybackRules'
 import StoreFeaturesModal from './StoreFeatures'
 import PawnSettings from '../pawn/PawnSettings'
 import ReportAccess from '../reports/ReportAccess'
+import Storefront from '../settings/Storefront'
 import { NAV, NAV_GROUPS } from './orgNav'
 
 // Normalise whatever the browser's address autofill gives (full name or code) to
@@ -335,6 +336,8 @@ export default function OrgPortal({ session, activeModule = 'overview', onModule
               </div>
             )}
           </>
+        ) : activeModule === 'storefront' && !session.demo ? (
+          <Storefront session={session} stores={stores} />
         ) : activeModule === 'locations' && !session.demo ? (
           <LocationsModule orgId={session.orgId} stores={stores} />
         ) : activeModule === 'staff' && !session.demo ? (

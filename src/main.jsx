@@ -89,6 +89,8 @@ import { DEFAULT_RULES, loadBuybackRules } from './lib/buybackIdentification'
 import { loadStoreFeatures } from './lib/storeFeatures'
 import { NAV as ORG_NAV, NAV_GROUPS as ORG_NAV_GROUPS } from './org/orgNav'
 import { supabase } from './lib/supabaseClient'
+import { saveHubListing } from './lib/hubListing'
+import HubListingPanel from './HubListingPanel'
 
 // Screens that aren't the Register: loaded the first time they're opened, so
 // the app starts without parsing them.
@@ -98,9 +100,11 @@ const PurchasePricing = lazy(() => import('./settings/PurchasePricing'))
 const OnboardingStore = lazy(() => import('./onboarding/OnboardingStore'))
 const CustomersView = lazy(() => import('./customers/CustomersView'))
 const CollectorListings = lazy(() => import('./CollectorListings'))
+import PickupOrders, {usePickupQueue} from './PickupOrders'
 const TransactionsView = lazy(() => import('./transactions/TransactionsView'))
 const PawnView = lazy(() => import('./pawn/PawnView'))
 const ReportsView = lazy(() => import('./reports/ReportsView'))
+const Storefront = lazy(() => import('./settings/Storefront'))
 const PersonalSettings = lazy(() => import('./settings/PersonalSettings'))
 const MyHRView = lazy(() => import('./MyHR'))
 const OrgPortal = lazy(() => import('./org/OrgPortal'))
@@ -276,6 +280,7 @@ function App() {
   const alertKeysRef = useRef(null)
   const [appVersion, setAppVersion] = useState('')
   const [registerLocation, setRegisterLocation] = useState(null)
+  const pickups = usePickupQueue(authSession?.storeId && !isTransientStoreSession(authSession) ? authSession : null)
   const [receiptBranding, setReceiptBranding] = useState(null)
   const [loginMode, setLoginMode] = useState('staff')
   const [loginError, setLoginError] = useState('')
@@ -517,6 +522,18 @@ function App() {
 
   // Inventory edits and stock adjustments are saved to the store's stock in
   // Supabase first (they used to stay on this PC and be lost at the next sync).
+  async function publishStoreItem(item, listed, price) {
+    if (isTransientStoreSession(authSession)) throw new Error('Connect a live store to manage listings.')
+    const patch = await saveHubListing(supabase, authSession?.storeId, item, listed, price)
+    const latest = storeRef.current
+    const inventory = latest.inventory.map(row => row.id === item.id ? { ...row, ...patch } : row)
+    try {
+      await persist({ ...latest, inventory })
+    } catch {
+      throw new Error('CollectorsHub.ca saved the change. Sync inventory to refresh the local copy.')
+    }
+  }
+
   async function updateInventoryItem(itemId, patch) {
     const current = (store.inventory || []).find((item) => item.id === itemId)
     const saved = current ? await saveStoreItemChanges({ session: authSession, item: current, patch }) : false
@@ -530,7 +547,7 @@ function App() {
       ...syncStatus,
       pendingLocalChanges: Number(syncStatus?.pendingLocalChanges || 0) + (saved ? 0 : 1),
     }
-    const nextInventory = (store.inventory || []).map((item) => (
+    const nextInventory = (storeRef.current.inventory || []).map((item) => (
       item.id === itemId
         ? { ...item, ...localPatch, syncedAt: localPatch.syncedAt || new Date().toISOString() }
         : item
@@ -585,6 +602,8 @@ function App() {
   const scanSession = useMemo(() => (authSession ? { ...authSession, aiCondition } : authSession), [authSession, aiCondition])
   const needsClockIn = clockStatus.required && !clockStatus.clockedInAt
   // An organization sign-in doesn't sell: no Register (it starts on MyHR).
+  const canEditStorefront = authSession?.storeId && !isTransientStoreSession(authSession) &&
+    ['owner', 'manager', 'store_manager', 'assistant_manager'].includes(String(authSession.role || '').toLowerCase())
   const isOrgSession = authSession?.type === 'organization'
   useEffect(() => {
     if (isOrgSession && !activeView.startsWith('org-') && activeView !== 'myhr') setActiveView('org-overview')
@@ -642,7 +661,7 @@ function App() {
     // Sold items come off the shelf straight away; for a real store the full
     // refresh from Supabase (items bought in, other registers' sales) runs in
     // the background below so the cashier isn't kept waiting.
-    const nextInventory = applyTransientInventoryChanges(store.inventory, draft.items || [])
+    const nextInventory = draft.pickupId ? store.inventory : applyTransientInventoryChanges(store.inventory, draft.items || [])
     const customers = store.customers || []
     const nextSync = isTransientStore
       ? {
@@ -1081,10 +1100,12 @@ function App() {
           {authSession?.storeId && onboardingProjects.length ? <NavButton icon={ClipboardCheck} label="Onboarding" active={activeView === 'onboarding'} onClick={() => requestNavigate('onboarding')} /> : null}
           {authSession?.storeId ? <NavButton icon={Users} label="Customers" active={activeView === 'customers'} onClick={() => requestNavigate('customers')} /> : null}
           {authSession?.storeId ? <NavButton icon={Tag} label="Collector Listings" active={activeView === 'listings'} onClick={() => requestNavigate('listings')} badge={listingUnread || null} badgeTitle={`${listingUnread} new repl${listingUnread === 1 ? 'y' : 'ies'} from sellers`} /> : null}
+          {pickups.locationId && <NavButton icon={ClipboardCheck} label="Pickups" badge={pickups.count || null} active={activeView === 'pickups'} onClick={() => requestNavigate('pickups')} />}
           <NavButton icon={ReceiptText} label="Transactions" active={activeView === 'transactions'} onClick={() => requestNavigate('transactions')} />
           {storeFeatures.pawns_loans ? <NavButton icon={HandCoins} label="Pawns & Loans" active={activeView === 'pawns'} onClick={() => requestNavigate('pawns')} /> : null}
           <NavButton icon={BarChart3} label="Reports" active={activeView === 'reports'} onClick={() => requestNavigate('reports')} />
           <NavButton icon={IdCard} label="MyHR" active={activeView === 'myhr'} onClick={() => requestNavigate('myhr')} />
+          {canEditStorefront && <NavButton icon={Store} label="Storefront" active={activeView === 'storefront'} onClick={() => requestNavigate('storefront')} />}
           <NavButton icon={Settings} label="Settings" active={activeView === 'settings'} onClick={() => requestNavigate('settings')} />
           </> : null}
         </nav>
@@ -1107,7 +1128,7 @@ function App() {
       <section className="workspace">
         {/* Screens other than the Register load on first open (local files: near instant). */}
         <Suspense fallback={null}>
-        {activeView !== 'register' && activeView !== 'inventory' && activeView !== 'scan' && activeView !== 'customers' && activeView !== 'listings' && activeView !== 'pawns' && activeView !== 'reports' && activeView !== 'settings' && activeView !== 'myhr' && !activeView.startsWith('org-') ? (
+        {activeView !== 'pickups' && activeView !== 'register' && activeView !== 'inventory' && activeView !== 'scan' && activeView !== 'customers' && activeView !== 'listings' && activeView !== 'storefront' && activeView !== 'pawns' && activeView !== 'reports' && activeView !== 'settings' && activeView !== 'myhr' && !activeView.startsWith('org-') ? (
           <>
             <header className="topbar">
               <div>
@@ -1194,6 +1215,7 @@ function App() {
             onSyncNow={handleSyncNow}
             onCreateItem={createInventoryItem}
             onUpdateItem={updateInventoryItem}
+            onPublishItem={isTransientStoreSession(authSession) ? null : publishStoreItem}
             favorites={favorites}
             favoriteAlerts={favoriteAlerts}
             onToggleFavorite={toggleFavorite}
@@ -1263,6 +1285,7 @@ function App() {
             onOpenCustomer={(customerId) => { setPawnFocus(''); setCustomerFocus(customerId); requestNavigate('customers') }}
           />
         ) : null}
+        {activeView === 'pickups' && pickups.locationId && <PickupOrders key={pickups.locationId} queue={pickups} location={registerLocation} registerOpen={store.register.status==='open'} roundCash={roundCanadianCash} checkout={completeRegisterTransaction}/>}
         {activeView === 'transactions' ? (
           <TransactionsView
             key={transactionsFocus?.at || 'transactions'}
@@ -1283,6 +1306,7 @@ function App() {
             onOpenTransactions={(filters) => { setTransactionsFocus({ ...filters, at: Date.now() }); requestNavigate('transactions') }}
           />
         ) : null}
+        {activeView === 'storefront' && canEditStorefront && <Storefront session={authSession} />}
         {activeView === 'settings' ? <PersonalSettings session={authSession} dataPath={dataPath} onLogout={handleLogout} updateCheck={<UpdateCheck />} /> : null}
         {activeView === 'settings' && authSession?.storeId && ['owner', 'manager'].includes(String(authSession.role || '').toLowerCase()) ? <section className="cu-page ps-page"><PurchasePricing session={authSession} /></section> : null}
         {activeView.startsWith('org-') && isOrgSession ? (
@@ -1432,7 +1456,7 @@ function describeAuthSession(session) {
 const ORG_ICONS = {
   overview: LayoutDashboard, stores: Store, locations: MapPin, staff: Users, inventory: Boxes, orders: ClipboardList,
   sales: CircleDollarSign, tradeins: ArrowDownToLine, promos: PartyPopper, reports: BarChart3, policies: ScrollText,
-  integrations: Plug, settings: Settings, expenses: Plane, payroll: Banknote,
+  storefront: Store, integrations: Plug, settings: Settings, expenses: Plane, payroll: Banknote,
 }
 
 function NavButton({ icon: Icon, label, active, onClick, badge = null, badgeTitle = '', notReady = false }) {
@@ -4874,7 +4898,7 @@ function conditionOptions(mode, category) {
   return ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged', 'New/Sealed', 'Used/Complete']
 }
 
-function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellItem, onSyncNow, onCreateItem, onUpdateItem, favorites = {}, favoriteAlerts = [], onToggleFavorite, onChangeFavoriteThreshold, search, setSearch, syncStatus }) {
+function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellItem, onSyncNow, onCreateItem, onUpdateItem, onPublishItem, favorites = {}, favoriteAlerts = [], onToggleFavorite, onChangeFavoriteThreshold, search, setSearch, syncStatus }) {
   // Favourite cards (the store's must-stock list): kept on screen at 0.
   const favoriteOf = (item) => {
     const id = item?.catalogItemId || item?.catalogueItemId || ''
@@ -4906,20 +4930,16 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
       const inStorePrice = Number(baseInStorePrice ?? suggestedPrice ?? 0)
       const onlinePrice = Number(override.onlinePrice ?? item.onlinePrice ?? inStorePrice ?? 0)
       const hasExplicitPrice = Boolean(override.hasExplicitPrice ?? item.hasExplicitPrice ?? baseInStorePrice != null)
-      const hasOnlineDraft = Boolean(override.hasOnlineDraft ?? item.hasOnlineDraft ?? item.listedForSale ?? item.listingApproved ?? false)
-      const listingApproved = Boolean(override.listingApproved ?? item.listingApproved ?? false)
-      const listedForSale = Boolean((override.listedForSale ?? item.listedForSale) && listingApproved)
+      const listedForSale = Boolean(item.listedForSale)
       return {
         ...item,
         ...override,
         cost,
         inStorePrice,
         listedForSale,
-        listingApproved,
         onlinePrice,
         price: inStorePrice,
         hasExplicitPrice,
-        hasOnlineDraft,
         priceIsSuggested: !hasExplicitPrice && suggestedPrice > 0,
       }
     })
@@ -4937,7 +4957,7 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
     const costValue = rows.reduce((sum, item) => sum + Number(item.cost ?? item.buyPrice ?? 0) * inventoryStock(item), 0)
     const lowStock = rows.filter((item) => inventoryStock(item) <= 1).length
     const unpriced = rows.filter((item) => !item.hasExplicitPrice).length
-    const needsApproval = rows.filter((item) => item.hasExplicitPrice && !item.listingApproved && !item.listedForSale).length
+    const needsApproval = rows.filter((item) => item.hasExplicitPrice && !item.listedForSale).length
     return { rows: rows.length, availableUnits, retailValue, costValue, lowStock, needsApproval, unpriced }
   }, [inventoryRows])
 
@@ -4954,8 +4974,8 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
       if (stockFilter === 'available' && available <= 0) return false
       if (stockFilter === 'low' && available > 1) return false
       if (stockFilter === 'unpriced' && item.hasExplicitPrice) return false
-      if (stockFilter === 'approval' && (!item.hasExplicitPrice || item.listingApproved || item.listedForSale)) return false
-      if (stockFilter === 'listed' && !item.hasOnlineDraft && !item.listedForSale && !item.listingApproved) return false
+      if (stockFilter === 'approval' && (!item.hasExplicitPrice || item.listedForSale)) return false
+      if (stockFilter === 'listed' && !item.listedForSale) return false
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false
       if (!term) return true
       return [
@@ -5066,8 +5086,8 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
           <small>Marketplace</small>
         </span>
         <span className="inventory-status-stack">
-          <b className={item.listedForSale ? 'inventory-chip' : item.hasOnlineDraft || item.listingApproved ? 'inventory-chip muted' : 'inventory-chip warn'}>
-            {item.listedForSale ? 'Listed' : item.listingApproved ? 'Approved' : item.hasOnlineDraft ? 'Draft' : 'Needs approval'}
+          <b className={item.listedForSale ? 'inventory-chip' : 'inventory-chip warn'}>
+            {item.listedForSale ? 'Listed' : 'Not listed'}
           </b>
           {available <= 0 ? <b className="inventory-chip warn">Out of stock</b> : lowStock ? <b className="inventory-chip warn">Low</b> : null}
           {unpriced ? <b className="inventory-chip warn">Unpriced</b> : null}
@@ -5125,7 +5145,12 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
     try {
       const result = await onUpdateItem?.(itemId, nextPatch)
       const saved = result?.patch || shown
-      setItemOverrides((current) => ({ ...current, [itemId]: { ...(current[itemId] || {}), ...saved } }))
+      // The parent has persisted the row. Don't shadow future syncs with old prices.
+      setItemOverrides((current) => {
+        const next = { ...current }
+        delete next[itemId]
+        return next
+      })
       return { ...saved, saveNote: result?.note || '' }
     } catch (error) {
       setItemOverrides((current) => ({ ...current, [itemId]: before }))
@@ -5169,7 +5194,15 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
     setSelectedId(item.id)
   }
 
-  async function approveListing(item = selected) {
+  async function publishListing(item, listed, price) {
+    await onPublishItem(item, listed, price)
+    setActiveWorkflow('')
+    setInventoryNotice((item.name || item.sku || 'Item') + (listed
+      ? ' listed on CollectorsHub.ca at ' + money.format(price) + '.'
+      : ' unlisted from sale on CollectorsHub.ca.'))
+  }
+
+  async function publishEbay(item) {
     if (!item) return
     try {
       // The public listing description (condition and contents) goes into the eBay listing.
@@ -5180,41 +5213,21 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
         onlinePrice: Number(item.onlinePrice || item.inStorePrice || 0),
         ...(listingNotes ? { description: `${title}\n\n${listingNotes}` } : {}),
       })
-      updateInventoryItem(item.id, {
-        listedForSale: true,
-        listingApproved: true,
-        hasOnlineDraft: true,
-        onlinePrice: Number(item.onlinePrice || item.inStorePrice || 0),
+      const saved = await updateInventoryItem(item.id, {
         ebaySku: result?.sku || item.sku || '',
         ebayOfferId: result?.offerId || '',
         ebayListingId: result?.listingId || '',
         ebayMarketplaceId: result?.marketplaceId || '',
       })
-      setStockFilter('listed')
+      if (!saved) {
+        setInventoryNotice('Published on eBay, but the local reference could not be saved. Check eBay before retrying.')
+        return
+      }
       setSelectedId(item.id)
       setInventoryNotice(`${item.name || item.title || item.sku || 'Item'} was published to eBay${result?.listingId ? ` as listing ${result.listingId}` : ''}.`)
     } catch (error) {
       setInventoryNotice(error?.message || 'Could not publish this item to eBay.')
     }
-  }
-
-  function applyDefaultMarkup(item = selected) {
-    if (!item) return
-    const cost = Number(item.cost ?? item.buyPrice ?? 0)
-    if (cost <= 0) {
-      setInventoryNotice('Add a purchase cost before applying the 15% pricing rule.')
-      return
-    }
-    const price = Math.round(cost * 1.15 * 100) / 100
-    updateInventoryItem(item.id, {
-      inStorePrice: price,
-      onlinePrice: price,
-      hasExplicitPrice: true,
-      hasOnlineDraft: false,
-      listedForSale: false,
-      listingApproved: false,
-    })
-    setInventoryNotice(`${item.name || item.title || item.sku || 'Item'} was priced at ${money.format(price)} and is waiting for listing approval.`)
   }
 
   async function adjustStock(item = selected, delta = 1) {
@@ -5264,7 +5277,7 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
         <InventorySummary label="Cost" value={money.format(stats.costValue)} />
         <InventorySummary label="Available" value={stats.availableUnits.toLocaleString()} />
         <InventorySummary label="Low Stock" value={String(stats.lowStock)} tone={stats.lowStock ? 'warn' : ''} />
-        <InventorySummary label="Needs Approval" value={String(stats.needsApproval)} tone={stats.needsApproval ? 'warn' : ''} />
+        <InventorySummary label="Priced, unlisted" value={String(stats.needsApproval)} tone={stats.needsApproval ? 'warn' : ''} />
         <InventorySummary label="Unpriced" value={String(stats.unpriced)} tone={stats.unpriced ? 'warn' : ''} />
       </section>
 
@@ -5296,7 +5309,7 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
             ['available', 'Available'],
             ['low', 'Low Stock'],
             ['unpriced', 'Unpriced'],
-            ['approval', 'Needs Approval'],
+            ['approval', 'Priced, unlisted'],
             ['listed', 'Listed'],
             ['favourites', 'Favourites'],
             ['soldout', 'Sold out'],
@@ -5499,8 +5512,9 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
                   item={selected}
                   mode={activeWorkflow === 'create' ? '' : activeWorkflow}
                   onAdjustStock={adjustStock}
-                  onApplyDefaultMarkup={applyDefaultMarkup}
-                  onApproveListing={approveListing}
+                  storeId={onPublishItem ? storeId : ''}
+                  onPublish={publishListing}
+                  onEbay={publishEbay}
                   onClose={() => setActiveWorkflow('')}
                   onSaveItem={async (patch) => {
                     const item = selected
@@ -5515,7 +5529,7 @@ function InventoryView({ storeId = '', inventory, isSyncing, onNavigate, onSellI
                   <InventoryField label="In-Store Price" value={selected.inStorePrice != null || selected.price != null ? money.format(Number(selected.inStorePrice ?? selected.price)) : ''} />
                   <InventoryField label="Online Price" value={selected.onlinePrice != null ? money.format(Number(selected.onlinePrice)) : ''} />
                 <InventoryField label="Price Source" value={selected.priceIsSuggested ? 'Suggested from cost' : 'Employee set'} />
-                <InventoryField label="Listing Status" value={selected.listedForSale ? 'Listed' : selected.listingApproved ? 'Approved' : selected.hasOnlineDraft ? 'Draft' : 'Needs approval'} />
+                <InventoryField label="Listing Status" value={selected.listedForSale ? 'Listed' : 'Not listed'} />
                 <InventoryField label="eBay Listing" value={selected.ebayListingId || selected.ebayOfferId} />
                   <InventoryField label="Trade-In" value={selected.isTradeIn ? 'Yes' : 'No'} />
                   <InventoryField label="Last Synced" value={selected.syncedAt ? new Date(selected.syncedAt).toLocaleString() : ''} />
@@ -5636,7 +5650,7 @@ function NewStoreItemDialog({ notice, onCancel, onCreate }) {
   )
 }
 
-function InventoryWorkflowPanel({ item, mode, onAdjustStock, onApplyDefaultMarkup, onApproveListing, onClose, onSaveItem }) {
+function InventoryWorkflowPanel({ item, mode, onAdjustStock, storeId, onPublish, onEbay, onClose, onSaveItem }) {
   const itemName = item.name || item.title || item.sku || 'Inventory item'
   const cost = Number(item.cost ?? item.buyPrice ?? 0)
   const suggestedPrice = cost > 0 ? Math.round(cost * 1.15 * 100) / 100 : 0
@@ -5673,9 +5687,6 @@ function InventoryWorkflowPanel({ item, mode, onAdjustStock, onApplyDefaultMarku
       inStorePrice,
       onlinePrice,
       hasExplicitPrice: inStorePrice > 0 || onlinePrice > 0,
-      hasOnlineDraft: false,
-      listedForSale: false,
-      listingApproved: false,
     })
   }
 
@@ -5689,7 +5700,7 @@ function InventoryWorkflowPanel({ item, mode, onAdjustStock, onApplyDefaultMarku
     <section className="inventory-workflow-card" aria-label="Inventory action">
       <div className="inventory-workflow-head">
         <strong>
-          {mode === 'edit' ? 'Edit item' : mode === 'stock' ? 'Adjust stock' : mode === 'list' ? 'List online' : 'Print label'}
+          {mode === 'edit' ? 'Edit item' : mode === 'stock' ? 'Adjust stock' : mode === 'list' ? 'Manage online listing' : 'Print label'}
         </strong>
         <button type="button" onClick={onClose} aria-label="Close inventory action">
           <X size={15} />
@@ -5723,7 +5734,7 @@ function InventoryWorkflowPanel({ item, mode, onAdjustStock, onApplyDefaultMarku
             <button type="button" onClick={fillMarkupPrice}>Use 15% markup</button>
             <button className="gold-button" type="submit">Save</button>
           </div>
-          <small>Saving resets online listing approval until the item is reviewed.</small>
+          <small>Saving updates the item without changing its listing status. Changes to a listed item may appear online.</small>
         </form>
       ) : null}
 
@@ -5740,15 +5751,7 @@ function InventoryWorkflowPanel({ item, mode, onAdjustStock, onApplyDefaultMarku
       ) : null}
 
       {mode === 'list' ? (
-        <div className="inventory-workflow-stack">
-          <p>{item.listingApproved ? 'Approved for online sale.' : 'Not listed until approved.'}</p>
-          <p>Online price: {Number(item.onlinePrice || 0) > 0 ? money.format(Number(item.onlinePrice)) : money.format(Number(item.inStorePrice || suggestedPrice || 0))}</p>
-          <div className="inventory-workflow-actions">
-            <button type="button" onClick={() => onApplyDefaultMarkup(item)}>Use 15% markup</button>
-            <button type="button" onClick={() => onSaveItem({ hasOnlineDraft: true, listedForSale: false, listingApproved: false })}>Save draft</button>
-            <button className="gold-button" type="button" onClick={() => onApproveListing(item)}>Approve listing</button>
-          </div>
-        </div>
+        <HubListingPanel key={storeId + ':' + item.id} storeId={storeId} item={item} onPublish={onPublish} onEbay={onEbay} />
       ) : null}
 
       {mode === 'label' ? (

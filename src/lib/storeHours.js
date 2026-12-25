@@ -16,8 +16,8 @@ async function rpc(name, params) {
 }
 
 export const loadOrgLocationHours = async (orgId) => (await rpc('org_location_hours', { p_org_id: orgId })) || []
-export const saveLocationHours = (orgId, locationId, hours) => rpc('org_set_location_hours', {
-  p_org_id: orgId, p_location_id: locationId, p_hours: hours, p_summary: summarizeHours(hours),
+export const saveLocationHours = (orgId, locationId, hours, storeId) => rpc(orgId ? 'org_set_location_hours' : 'save_independent_store_hours', {
+  ...(orgId ? { p_org_id: orgId } : { p_store_id: storeId }), p_location_id: locationId, p_hours: hours, p_summary: summarizeHours(hours),
 })
 // Staff and managers: their store's hours ({} when none are set, or on error).
 export async function loadStoreOpeningHours(storeId) {

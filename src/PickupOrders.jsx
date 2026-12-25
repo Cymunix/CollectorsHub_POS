@@ -1,0 +1,122 @@
+import React, {useState,useRef,useEffect,useCallback} from 'react'
+import {supabase} from './lib/supabaseClient'
+import './pickups.css'
+import {pickupAlerts,ringPickup} from './lib/pickupAlerts'
+
+const active = o => ['requested','ready','collecting'].includes(o.status)
+const money = n => '$'+Number(n).toFixed(2)
+export function usePickupQueue(session) {
+  const locationId = session?.locationId
+  const [result,setResult] = useState({})
+  const seq = useRef(0)
+  const notify = React.useMemo(()=>pickupAlerts(ringPickup),[locationId,session?.employeeId,session?.userId,session?.storeId])
+  const refresh = useCallback(async()=>{
+    if (!locationId) return
+    const id = ++seq.current
+    const {data,error} = await supabase.rpc('pickup_queue',{p_location_id:locationId})
+    if (seq.current !== id) return
+    if (!error && data?.orders) notify(data.orders)
+    setResult({session,data,error})
+  },[session,locationId,notify])
+  useEffect(()=>{
+    if (!locationId) { setResult({}); return }
+    refresh()
+    const timer = setInterval(refresh,20000)
+    return ()=>{clearInterval(timer);seq.current++}
+  },[refresh,locationId])
+  const {data,error} = result.session===session ? result : {}
+  return {locationId,refresh,data,error,count:data?.orders.filter(active).length}
+}
+
+function Tender({order:o,run,busy,checkout,roundCash,location,canPay}) {
+  const [method,setMethod] = useState('cash')
+  const [input,setInput] = useState('')
+  const cash = method==='cash'
+  const subtotal = +(o.units*o.unit_price).toFixed(2)
+  const tax = Number(o.tax)
+  const total = +(subtotal+tax).toFixed(2)
+  const due = cash ? roundCash(total) : total
+  const changeDue = cash ? +(Number(input)-due).toFixed(2) : 0
+  async function pay(e) {
+    e.preventDefault()
+    if (!canPay || !input.trim() || changeDue<0 || !window.confirm('Confirm '+money(due)+' received by '+method+' for '+o.code+'?')) return
+    await run(async()=>{
+      const sale = await checkout({
+        pickupId:o.id,type:'sale',customer:{guest:true,name:'Guest'},status:'complete',
+        items:[{id:o.inventory_id,inventoryId:o.inventory_id,catalogItemId:o.catalog_item_id,name:o.item_name,
+          sku:o.sku,condition:o.item_condition,grade:o.grade,certificationNumber:o.cert_number,direction:'outgoing',
+          quantity:o.units,unitPrice:Number(o.unit_price),discountTotal:0,total:subtotal}],
+        subtotal,discounts:0,itemDiscounts:0,tax,total,netDue:total,taxLabel: [location.tax_label_1,location.tax_label_2].filter(Boolean).join(' + ') || 'Tax',
+        taxRate:Number(location.tax_rate_1||0)+Number(location.tax_rate_2||0),
+        payments:[{method,amount:total,tendered:cash?Number(input):total,changeDue,cashRounding:+(due-total).toFixed(2),
+          reference:cash?null:input.trim(),status:cash?'received':'approved'}],notes:'Pickup '+o.code
+      })
+      return 'Recorded '+sale.number+' · Change '+money(changeDue)+' · Receipt available in Transactions'
+    },true)
+  }
+  return <form onSubmit={pay}>
+    <strong>Tax {money(tax)} · Due {money(due)}</strong>
+    <select disabled={busy} value={method} onChange={e=>{setInput('');setMethod(e.target.value)}}>
+      <option value="cash">Cash</option><option value="card">External card terminal</option>
+    </select>
+    <label>{cash?'Cash received':'Approved terminal reference (never enter card details)'} <input
+      type={cash?'number':'text'} required step=".01" min={cash?due:undefined} value={input} disabled={busy}
+      onChange={e=>setInput(e.target.value)}/></label>
+    {cash && <span>Change {money(Math.max(0,changeDue))}</span>}
+    <button disabled={busy || !canPay || !input.trim() || changeDue<0}>{cash?'Record cash payment':'Record approved payment'}</button>
+  </form>
+}
+
+export default function PickupOrders({queue,location,registerOpen,checkout,roundCash}) {
+  const {locationId,data,error,refresh} = queue
+  const [search,setSearch] = useState('')
+  const [busy,setBusy] = useState(false)
+  const [message,setMessage] = useState('')
+  const canPay = registerOpen && location?.id===locationId
+  async function run(action,payment=false) {
+    if (busy) return
+    setBusy(true)
+    setMessage('')
+    try { setMessage(await action() || '') }
+    catch(e) {setMessage((payment?'Payment unconfirmed. Check Transactions and terminal before retrying. Do not charge again. ':'')+e.message)}
+    finally {await refresh();setBusy(false)}
+  }
+  async function rpc(name,args) {
+    const {error} = await supabase.rpc(name,{p_location_id:locationId,...args})
+    if (error) throw error
+  }
+  function change(o,action) {
+    if (action==='decline' && !window.confirm('Decline '+o.code+' and release stock?')) return
+    if (action==='reopen' && !window.confirm('Confirm no payment was taken before returning to Ready.')) return
+    run(()=>rpc('change_pickup',{p_id:o.id,p_action:action}))
+  }
+  const orders = (data?.orders||[]).filter(o=>[o.code,o.pickup_name,o.item_name,o.sku].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a,b)=>Number(active(b))-Number(active(a)))
+  return <section className="pos-pickups">
+    <h1>Pickups · {location?.location_name}</h1>
+    <div><strong>{queue.count || 0} outstanding</strong>
+      <input placeholder="Code, name, item or SKU" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <button disabled={busy} onClick={refresh}>Refresh</button>
+      <button onClick={ringPickup}>Test sound</button>
+      {data?.manager && location?.id===locationId && <button disabled={busy} onClick={()=>run(()=>rpc('pickup_queue',{p_enable:!data.enabled}))}>
+        {data.enabled?'Pause new reservations':'Enable reservations here'}</button>}</div>
+    {data && <p>{data.live?'Accepting 48-hour reservations.':data.enabled?'Inactive. Check Storefront visibility and pickup service.':'New reservations paused.'} Showing open orders and the last day of activity.</p>}
+    {!canPay && <p>Open the register and load branch details before taking payment.</p>}
+    {message && <p role="status">{message}</p>}
+    {error ? <p role="alert">Queue unavailable. Check your connection and refresh.</p> : !data ? <p>Loading…</p> : !orders.length && <p>No matching pickups.</p>}
+    {orders.map(o=><article key={o.id}>
+      <div><strong>{o.code} · {o.pickup_name}</strong><b>{o.status.toUpperCase()} {o.sale_number}</b></div>
+      <h3>{o.units} × {o.item_name} · {money(o.unit_price*o.units)} before tax</h3>
+      <p>{[o.sku,o.item_condition,o.grading_company,o.grade,o.cert_number].filter(Boolean).join(' · ')}</p>
+      {active(o) && <p>{o.branch_name} · Pickup deadline {new Date(o.expires_at).toLocaleString()}</p>}
+      {o.status==='requested' && <button disabled={busy} onClick={()=>change(o,'ready')}>Mark ready</button>}
+      {o.status==='ready' && <button disabled={!canPay || busy} onClick={()=>change(o,'collect')}>Start checkout</button>}
+      {['requested','ready'].includes(o.status) && <button disabled={busy} onClick={()=>change(o,'decline')}>Decline</button>}
+      {o.status==='collecting' && <>
+        <p>{o.mine?'Verify pickup code and name before payment.':'Another staff member started payment.'} Expiry paused until checkout finishes or you return this order to Ready.</p>
+        {o.mine && <Tender key={o.tax} {...{checkout,roundCash,location,run,busy,canPay}} order={o}/>}
+        {(o.mine || data.manager) && <button disabled={busy} onClick={()=>change(o,'reopen')}>Return to Ready</button>}
+      </>}
+    </article>)}
+  </section>
+}

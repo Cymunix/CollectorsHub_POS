@@ -554,6 +554,15 @@ export async function completeDesktopCheckout(session, draft) {
     throw new Error('No active Supabase store/location is connected for this Register.')
   }
 
+  if (draft.pickupId) {
+    const payment = draft.payments[0]
+    const {data,error} = await supabase.rpc('pay_store_pickup', {
+      p_id:draft.pickupId, p_location_id:session.locationId, p_method:payment.method,
+      p_total:draft.total, p_reference:payment.reference || null,
+    })
+    if (error) throw error
+    return data
+  }
   const customerId = await ensureStoreCustomer(session, draft.customer)
   const saleItems = (draft.items || []).filter((line) => line.direction !== 'incoming').map(saleLine)
   const tradeDraftItems = (draft.items || []).filter((line) => line.direction === 'incoming')

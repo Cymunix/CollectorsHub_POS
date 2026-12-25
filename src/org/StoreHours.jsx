@@ -7,11 +7,14 @@ import { WEEK_ORDER, loadOrgLocationHours, saveLocationHours, summarizeHours } f
 const DAY_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const DEFAULT_DAY = { open: '10:00', close: '18:00' }
 
-function LocationWeek({ orgId, location, onSaved }) {
+export function LocationWeek({ orgId, storeId, location, onSaved, onDirty }) {
   const [hours, setHours] = useState(() => ({ ...(location.opening_hours || {}) }))
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [problem, setProblem] = useState('')
+
+  const dirty = JSON.stringify(hours) !== JSON.stringify(location.opening_hours || {})
+  useEffect(() => { onDirty?.(dirty || saving); return () => onDirty?.(false) }, [dirty, saving, onDirty])
 
   const setDay = (weekday, value) => setHours((current) => ({ ...current, [String(weekday)]: value }))
   const copyMondayToWeekdays = () => setHours((current) => {
@@ -29,10 +32,10 @@ function LocationWeek({ orgId, location, onSaved }) {
     setSaving(true)
     setProblem('')
     try {
-      await saveLocationHours(orgId, location.location_id, complete)
+      await saveLocationHours(orgId, location.location_id, complete, storeId)
       setHours(complete)
       setNotice(`Saved: ${summarizeHours(complete)}`)
-      onSaved?.()
+      onSaved?.(complete)
     } catch (error) {
       setProblem(error?.message || String(error))
     } finally {
@@ -44,7 +47,7 @@ function LocationWeek({ orgId, location, onSaved }) {
     <div className="sh-location">
       <div className="sh-location-head">
         <strong>{location.location_name || 'Location'}</strong>
-        <button type="button" className="sh-link" onClick={copyMondayToWeekdays}>Copy Monday to all weekdays</button>
+        <button type="button" className="sh-link" disabled={saving} onClick={copyMondayToWeekdays}>Copy Monday to all weekdays</button>
       </div>
       <div className="sh-week">
         {WEEK_ORDER.map((weekday) => {
@@ -54,13 +57,13 @@ function LocationWeek({ orgId, location, onSaved }) {
             <div key={weekday} className={`sh-day${open ? '' : ' closed'}`}>
               <span>{DAY_LONG[weekday]}</span>
               <label className="sh-open">
-                <input type="checkbox" checked={open} onChange={(event) => setDay(weekday, event.target.checked ? (day || DEFAULT_DAY) : null)} /> Open
+                <input type="checkbox" disabled={saving} checked={open} onChange={(event) => setDay(weekday, event.target.checked ? (day || DEFAULT_DAY) : null)} /> Open
               </label>
               {open ? (
                 <span className="sh-times">
-                  <input type="time" value={day.open} onChange={(event) => setDay(weekday, { ...day, open: event.target.value })} aria-label={`${DAY_LONG[weekday]} opens`} />
+                  <input type="time" disabled={saving} value={day.open} onChange={(event) => setDay(weekday, { ...day, open: event.target.value })} aria-label={`${DAY_LONG[weekday]} opens`} />
                   <span>to</span>
-                  <input type="time" value={day.close} onChange={(event) => setDay(weekday, { ...day, close: event.target.value })} aria-label={`${DAY_LONG[weekday]} closes`} />
+                  <input type="time" disabled={saving} value={day.close} onChange={(event) => setDay(weekday, { ...day, close: event.target.value })} aria-label={`${DAY_LONG[weekday]} closes`} />
                 </span>
               ) : <span className="sh-closed">Closed</span>}
             </div>
@@ -69,7 +72,8 @@ function LocationWeek({ orgId, location, onSaved }) {
       </div>
       {problem ? <p className="sh-problem">{problem}</p> : null}
       <div className="sh-actions">
-        {notice ? <span className="sh-notice">{notice}</span> : null}
+        {dirty && onDirty && <button type="button" className="sh-link" disabled={saving} onClick={() => {setHours(location.opening_hours || {}); setProblem(''); setNotice('')}}>Discard hours</button>}
+        {notice && (!dirty || !onDirty) ? <span className="sh-notice">{notice}</span> : null}
         <button type="button" className="sh-save" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save hours'}</button>
       </div>
     </div>
