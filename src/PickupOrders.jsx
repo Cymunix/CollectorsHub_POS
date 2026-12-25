@@ -70,6 +70,25 @@ function Tender({order:o,run,busy,checkout,roundCash,location,canPay}) {
   </form>
 }
 
+function MissingItem({order,line,busy,remove}) {
+  const [editing,setEditing] = useState(false)
+  const [qty,setQty] = useState('1')
+  const max = line.units - (lines(order).length===1 ? 1 : 0)
+  if (max<1) return null
+  if (!editing) return <button disabled={busy} onClick={()=>setEditing(true)}>Remove missing item</button>
+  const valid = Number.isInteger(+qty) && +qty>=1 && +qty<=max
+  return <form className="missing-form" onSubmit={e=>{
+    e.preventDefault()
+    if (valid && !busy) remove(order,line,+qty)
+  }}>
+    <label>Missing units <input required disabled={busy} type="number" min={1} max={max} value={qty} onChange={e=>setQty(e.target.value)}/></label>
+    {valid && <strong>New subtotal {money(subtotalOf(order)-line.unit_price*qty)} before tax</strong>}
+    <span>Notify the customer and keep missing stock off sale. The pickup deadline stays the same.</span>
+    <button disabled={busy || !valid}>Confirm removal</button>
+    <button type="button" disabled={busy} onClick={()=>setEditing(false)}>Keep item</button>
+  </form>
+}
+
 export default function PickupOrders({queue,location,registerOpen,checkout,roundCash}) {
   const {locationId,data,error,refresh} = queue
   const [search,setSearch] = useState('')
@@ -87,6 +106,20 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
   async function rpc(name,args) {
     const {error} = await supabase.rpc(name,{p_location_id:locationId,...args})
     if (error) throw error
+  }
+  function remove(order,line,units) {
+    run(async()=>{
+      await rpc('remove_missing_pickup_item',{p_id:order.id,p_inventory_id:line.inventory_id,p_units:units,p_revision:order.removed_lines.length})
+      return 'Removed '+units+' × '+line.item_name+' from '+order.code+'. Check Missing stock for follow-up.'
+    })
+  }
+  function resolve(entry,resolution) {
+    const label=entry.line.units+' × '+entry.line.item_name
+    if (!window.confirm(resolution==='found' ? 'Return '+label+' to available stock?' : 'Write off '+label+' from branch inventory as lost?')) return
+    run(async()=>{
+      await rpc('resolve_missing_pickup',{p_id:entry.id,p_resolution:resolution})
+      return 'Stock updated for '+label+'. Sync inventory to refresh the local count.'
+    })
   }
   function change(o,action) {
     if (action==='decline' && !window.confirm('Decline '+o.code+' and release stock?')) return
@@ -113,6 +146,18 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
     {data && <p>{data.live?'Accepting 48-hour reservations.':data.enabled?'Inactive. Check Storefront visibility and pickup service.':'New reservations paused.'} Showing open orders and the last day of activity.</p>}
     {!canPay && <p>Open the register and load branch details before taking payment.</p>}
     {message && <p role="status">{message}</p>}
+    {!!data?.missing?.length && <details className="missing-stock">
+      <summary>Missing stock · {data.missing.length} unresolved</summary>
+      <p>These units are unavailable for sale. A manager can return them to stock or record a loss. Neither action changes the customer’s order.</p>
+      {data.missing.map(entry=><div key={entry.id}>
+        <strong>{entry.code} · {entry.line.units} × {entry.line.item_name}</strong>
+        <span>{[entry.line.sku,entry.line.item_condition,entry.line.grading_company,entry.line.grade,entry.line.cert_number].filter(Boolean).join(' · ')}</span>
+        {data.manager && <>
+          <button disabled={busy} onClick={()=>resolve(entry,'found')}>Found · Return to stock</button>
+          <button disabled={busy} onClick={()=>resolve(entry,'lost')}>Confirm loss</button>
+        </>}
+      </div>)}
+    </details>}
     {error ? <p role="alert">Queue unavailable. Check your connection and refresh.</p> : !data ? <p>Loading…</p> : !orders.length && <p>No matching pickups.</p>}
     {orders.map(o=><article key={o.id}>
       <div><strong>{o.code} · {o.pickup_name}</strong><b>{o.status.toUpperCase()} {o.sale_number}</b></div>
@@ -120,7 +165,10 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
       {lines(o).map(l=><div key={l.inventory_id || o.id}>
         <strong>{l.units} × {l.item_name} · {money(l.unit_price*l.units)}</strong>
         <span>{[l.sku,l.item_condition,l.grading_company,l.grade,l.cert_number].filter(Boolean).join(' · ')}</span>
+        {Array.isArray(o.removed_lines) && ['requested','ready'].includes(o.status) &&
+          <MissingItem key={o.removed_lines.length} order={o} line={l} busy={busy} remove={remove}/>}
       </div>)}
+      {o.removed_lines?.map((l,i)=><p key={i}>Removed · {l.units} × {l.item_name} · No charge</p>)}
       {active(o) && <p>{o.branch_name} · Pickup deadline {new Date(o.expires_at).toLocaleString()}</p>}
       {o.status==='requested' && <button disabled={busy} onClick={()=>change(o,'ready')}>Mark ready</button>}
       {o.status==='ready' && <button disabled={!canPay || busy} onClick={()=>change(o,'collect')}>Start checkout</button>}

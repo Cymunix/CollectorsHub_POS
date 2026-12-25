@@ -7,3 +7,8 @@
 .pos-pickups button:disabled{opacity:.5}
 .pos-pickups h3{margin:12px 0}
 .pos-pickups p{margin:8px 0 15px}
+
+.pos-pickups .missing-form,.pos-pickups .missing-stock{background:#fff5df;padding:12px;border:1px solid #dfbb7c;border-radius:10px;margin:8px 0}
+.pos-pickups .missing-form input{width:85px}
+.pos-pickups .missing-stock summary{font-weight:700;cursor:pointer}
+.pos-pickups .missing-stock div{border-top:1px solid #dfbb7c;padding:8px 0}
