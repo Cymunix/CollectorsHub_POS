@@ -3,8 +3,15 @@ export function pickupAlerts(ring) {
   return orders => {
     const ids = new Set(orders.map(order => order.id))
     const incoming = previous && orders.some(order => order.status === 'requested' && !previous.has(order.id))
+    let request = false
+    for (const order of orders) {
+      if (order.extension_request?.state !== 'pending') continue
+      const key = order.id + ':extension:' + order.extension_count
+      if (previous && !previous.has(key)) request = true
+      ids.add(key)
+    }
     previous = ids
-    if (incoming) ring()
+    if (incoming || request) ring()
   }
 }
 

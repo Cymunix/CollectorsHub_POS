@@ -5,6 +5,7 @@ import {pickupAlerts,ringPickup} from './lib/pickupAlerts'
 
 const lines = order => order.lines || [order]
 const subtotalOf = order => Number(order.order_subtotal ?? (order.units*order.unit_price).toFixed(2))
+const pending = o => o.extension_request?.state==='pending'
 const active = o => ['requested','ready','collecting'].includes(o.status)
 const money = n => '$'+Number(n).toFixed(2)
 export function usePickupQueue(session) {
@@ -135,6 +136,17 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
     if (error) throw error
     return result
   }
+  function review(order,approve) {
+    const request=order.extension_request
+    const prompt=approve
+      ? 'Approve '+request.hours+' extra hours for '+order.code+' until '+formatDeadline(request.proposed)+'?'
+      : 'Decline extra time for '+order.code+'? The reservation stays active until '+formatDeadline(order.expires_at)+'.'
+    if (!window.confirm(prompt)) return
+    run(async()=>{
+      const expiry=await rpc('review_pickup_extension',{p_id:order.id,p_revision:order.extension_count,p_approve:approve})
+      return order.code+(approve?' · Extension approved':' · Extension declined')+' · Pickup deadline '+formatDeadline(expiry)
+    })
+  }
   function extend(order,hours) {
     run(async()=>{
       const deadline=await rpc('extend_store_pickup',{p_id:order.id,p_expected_deadline:order.expires_at,p_hours:hours})
@@ -161,10 +173,11 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
     run(()=>rpc('change_pickup',{p_id:o.id,p_action:action}))
   }
   const orders = (data?.orders||[]).filter(o=>[o.code,o.pickup_name,...lines(o).flatMap(l=>[l.item_name,l.sku,l.cert_number])].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
-    .sort((a,b)=>Number(active(b))-Number(active(a)))
+    .sort((a,b)=>Number(pending(b))-Number(pending(a)) || Number(active(b))-Number(active(a)))
   return <section className="pos-pickups">
     <h1>Pickups · {location?.location_name}</h1>
     <div><strong>{queue.count || 0} outstanding</strong>
+      {data?.orders.some(pending) && <button onClick={()=>setSearch('')}>Extension requests · {data.orders.filter(pending).length}</button>}
       <input placeholder="Code, name, item or SKU" value={search} onChange={e=>setSearch(e.target.value)}/>
       <button disabled={busy} onClick={refresh}>Refresh</button>
       <button onClick={ringPickup}>Test sound</button>
@@ -204,10 +217,18 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
       </div>)}
       {o.removed_lines?.map((l,i)=><p key={i}>Removed · {l.units} × {l.item_name} · No charge</p>)}
       {active(o) && <p>{o.branch_name} · Pickup deadline {formatDeadline(o.expires_at)}{o.extension_count>0 && ' · Extended '+o.extension_count+'×'}</p>}
-      <ExtendPickup key={o.expires_at} order={o} busy={busy} extend={extend}/>
+      {pending(o) ? <div className="extension-form">
+        <strong>Customer requested +{o.extension_request.hours} hours</strong>
+        <span>Proposed deadline · {formatDeadline(o.extension_request.proposed)}</span>
+        <button disabled={busy} onClick={()=>review(o,true)}>Approve extension</button>
+        <button disabled={busy} onClick={()=>review(o,false)}>Decline extension</button>
+      </div> : <>
+        {o.extension_request?.state==='declined' && <p>Extension declined · Original deadline still applies.</p>}
+        <ExtendPickup key={o.expires_at} order={o} busy={busy} extend={extend}/>
+      </>}
       {o.status==='requested' && <button disabled={busy} onClick={()=>change(o,'ready')}>Mark ready</button>}
       {o.status==='ready' && <button disabled={!canPay || busy} onClick={()=>change(o,'collect')}>Start checkout</button>}
-      {['requested','ready'].includes(o.status) && <button disabled={busy} onClick={()=>change(o,'decline')}>Decline</button>}
+      {['requested','ready'].includes(o.status) && <button disabled={busy} onClick={()=>change(o,'decline')}>Decline entire reservation</button>}
       {o.status==='collecting' && <>
         <p>{o.mine?'Verify pickup code and name before payment.':'Another staff member started payment.'} Expiry paused until checkout finishes or you return this order to Ready.</p>
         {o.mine && <Tender key={o.tax} {...{checkout,roundCash,location,run,busy,canPay}} order={o}/>}

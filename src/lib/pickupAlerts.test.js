@@ -15,3 +15,16 @@ test('silent baseline, new IDs even at equal counts, grouped chime, no repeats',
   check([])
   assert.equal(count,2)
 })
+
+test('new extension on a ready order rings only once per request',()=>{
+  let count=0
+  const check=pickupAlerts(()=>count++)
+  const ready={id:'one',status:'ready',extension_count:0}
+  const request={...ready,extension_request:{state:'pending'}}
+  check([ready])
+  check([request])
+  check([request])
+  assert.equal(count,1)
+  check([{...request,extension_count:1}])
+  assert.equal(count,2)
+})
