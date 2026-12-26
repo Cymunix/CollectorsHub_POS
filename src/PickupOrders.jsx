@@ -1,7 +1,7 @@
 import React, {useState,useRef,useEffect,useCallback} from 'react'
 import {supabase} from './lib/supabaseClient'
 import './pickups.css'
-import {pickupAlerts,ringPickup} from './lib/pickupAlerts'
+import {pickupAlerts,ringPickup,needsShelfCheck} from './lib/pickupAlerts'
 
 const lines = order => order.lines || [order]
 const subtotalOf = order => Number(order.order_subtotal ?? (order.units*order.unit_price).toFixed(2))
@@ -29,7 +29,31 @@ export function usePickupQueue(session) {
     return ()=>{clearInterval(timer);seq.current++}
   },[refresh,locationId])
   const {data,error} = result.session===session ? result : {}
-  return {locationId,refresh,data,error,count:data?.orders.filter(active).length}
+  const shelf = (data?.orders || []).filter(needsShelfCheck)
+    .sort((a,b)=>Date.parse(b.shelf_needed_at)-Date.parse(a.shelf_needed_at))
+  return {locationId,refresh,data,error,shelf,count:data?.orders.filter(active).length}
+}
+
+export function ShelfAlert({queue,open,hidden}) {
+  const [dismissed,setDismissed] = useState([])
+  const unseen = queue.shelf.filter(o=>!dismissed.includes(o.id))
+  if (!unseen.length || hidden) return null
+  const dismiss = ()=>setDismissed(queue.shelf.map(o=>o.id))
+  return <aside role="status" className="stock-toast shelf-toast">
+    <strong>{unseen.length===1?'Customer cancelled a pickup':unseen.length+' customer cancellations'}</strong>
+    <span>{unseen[0].code} · {unseen[0].branch_name}</span>
+    <span>Return any items set aside to the shelf. Stock is already available for sale.</span>
+    <span className="stock-toast-actions">
+      <button type="button" onClick={dismiss}>Dismiss alert</button>
+      <button type="button" onClick={()=>{
+        const panel=document.querySelector('.shelf-checks')
+        if (panel) {
+          panel.scrollIntoView({block:'start'})
+          dismiss()
+        } else open()
+      }}>Review pickups</button>
+    </span>
+  </aside>
 }
 
 function Tender({order:o,run,busy,checkout,roundCash,location,canPay}) {
@@ -153,6 +177,13 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
       return 'Pickup '+order.code+' extended to '+formatDeadline(deadline)
     })
   }
+  function finishCheck(order) {
+    if (!window.confirm('Confirm that all items set aside for '+order.code+' are back on the shelf, or that none were pulled.')) return
+    run(async()=>{
+      await rpc('complete_pickup_shelf_check',{p_id:order.id})
+      return 'Shelf check complete · '+order.code
+    })
+  }
   function remove(order,line,units) {
     run(async()=>{
       await rpc('remove_missing_pickup_item',{p_id:order.id,p_inventory_id:line.inventory_id,p_units:units,p_revision:order.removed_lines.length})
@@ -172,7 +203,7 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
     if (action==='reopen' && !window.confirm('Confirm no payment was taken before returning to Ready.')) return
     run(()=>rpc('change_pickup',{p_id:o.id,p_action:action}))
   }
-  const orders = (data?.orders||[]).filter(o=>[o.code,o.pickup_name,...lines(o).flatMap(l=>[l.item_name,l.sku,l.cert_number])].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+  const orders = (data?.orders||[]).filter(o=>!needsShelfCheck(o)).filter(o=>[o.code,o.pickup_name,...lines(o).flatMap(l=>[l.item_name,l.sku,l.cert_number])].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a,b)=>Number(pending(b))-Number(pending(a)) || Number(active(b))-Number(active(a)))
   return <section className="pos-pickups">
     <h1>Pickups · {location?.location_name}</h1>
@@ -205,9 +236,22 @@ export default function PickupOrders({queue,location,registerOpen,checkout,round
         </>}
       </div>)}
     </details>}
-    {error ? <p role="alert">Queue unavailable. Check your connection and refresh.</p> : !data ? <p>Loading…</p> : !orders.length && <p>No matching pickups.</p>}
+    {queue.shelf.length>0 && <section className="shelf-checks" aria-label="Cancelled reservations">
+      <h2 role="status">Customer cancellations · {queue.shelf.length} to check</h2>
+      <p>Return any items set aside to the shelf. The system already released the stock. Check each reservation even if nothing was pulled.</p>
+      {queue.shelf.map(o=><article key={o.id}>
+        <strong>{o.code} · {o.pickup_name} · Cancelled {formatDeadline(o.shelf_needed_at)}</strong>
+        {lines(o).map(line=><div key={line.inventory_id || o.id}>
+          <strong>{line.units} × {line.item_name}</strong>
+          <span>{[line.sku,line.item_condition,line.grading_company,line.grade,line.cert_number].filter(Boolean).join(' · ')}</span>
+        </div>)}
+        <button disabled={busy} onClick={()=>finishCheck(o)}>Mark shelf check complete</button>
+      </article>)}
+    </section>}
+    {error ? <p role="alert">Queue unavailable. Check your connection and refresh.</p> : !data ? <p>Loading…</p> : !orders.length && !queue.shelf.length && <p>No matching pickups.</p>}
     {orders.map(o=><article key={o.id}>
       <div><strong>{o.code} · {o.pickup_name}</strong><b>{o.status.toUpperCase()} {o.sale_number}</b></div>
+      {o.shelf_checked_at && <p>Shelf checked · {formatDeadline(o.shelf_checked_at)}</p>}
       <h3>{money(subtotalOf(o))} before tax · {lines(o).length} {lines(o).length===1?'listing':'listings'}</h3>
       {lines(o).map(l=><div key={l.inventory_id || o.id}>
         <strong>{l.units} × {l.item_name} · {money(l.unit_price*l.units)}</strong>

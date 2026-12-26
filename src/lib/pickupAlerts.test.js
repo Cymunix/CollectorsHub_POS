@@ -28,3 +28,15 @@ test('new extension on a ready order rings only once per request',()=>{
   check([{...request,extension_count:1}])
   assert.equal(count,2)
 })
+
+test('cancellations use a distinct chime once per batch, including orders missed between polls',()=>{
+  const sounds=[]
+  const poll=pickupAlerts(kind=>sounds.push(kind))
+  const cancelled={id:'a',status:'cancelled',shelf_needed_at:'2026-01-01'}
+  poll([{id:'b',status:'ready'},cancelled])
+  poll([cancelled,{id:'z',status:'declined'},{id:'x',status:'expired'}])
+  assert.deepEqual(sounds,[])
+  poll([cancelled,{...cancelled,id:'b'},{...cancelled,id:'c'}])
+  poll([{...cancelled,id:'c'},{...cancelled,id:'b',shelf_checked_at:'done'}])
+  assert.deepEqual(sounds,['shelf'])
+})

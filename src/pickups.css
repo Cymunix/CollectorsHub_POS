@@ -15,3 +15,8 @@
 
 .pos-pickups .extension-form{background:#e8f5f2;border:1px solid #86bdb3;border-radius:10px;padding:14px;margin:10px 0}
 .pos-pickups .extension-form span{flex-basis:100%}
+
+.stock-toast.shelf-toast{color:#492a0a;background:#fff8e8;border-left-color:#c56c11}
+.shelf-checks{background:#fff3da;border:1px solid #e6b866;border-radius:14px;padding:16px;margin:12px 0}
+.shelf-checks h2{font-size:19px;margin:0;color:#713d0b}
+.shelf-checks article>div{margin:10px 0;overflow-wrap:anywhere}

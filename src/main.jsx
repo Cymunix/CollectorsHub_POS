@@ -100,7 +100,7 @@ const PurchasePricing = lazy(() => import('./settings/PurchasePricing'))
 const OnboardingStore = lazy(() => import('./onboarding/OnboardingStore'))
 const CustomersView = lazy(() => import('./customers/CustomersView'))
 const CollectorListings = lazy(() => import('./CollectorListings'))
-import PickupOrders, {usePickupQueue} from './PickupOrders'
+import PickupOrders, {usePickupQueue, ShelfAlert} from './PickupOrders'
 const TransactionsView = lazy(() => import('./transactions/TransactionsView'))
 const PawnView = lazy(() => import('./pawn/PawnView'))
 const ReportsView = lazy(() => import('./reports/ReportsView'))
@@ -1100,7 +1100,7 @@ function App() {
           {authSession?.storeId && onboardingProjects.length ? <NavButton icon={ClipboardCheck} label="Onboarding" active={activeView === 'onboarding'} onClick={() => requestNavigate('onboarding')} /> : null}
           {authSession?.storeId ? <NavButton icon={Users} label="Customers" active={activeView === 'customers'} onClick={() => requestNavigate('customers')} /> : null}
           {authSession?.storeId ? <NavButton icon={Tag} label="Collector Listings" active={activeView === 'listings'} onClick={() => requestNavigate('listings')} badge={listingUnread || null} badgeTitle={`${listingUnread} new repl${listingUnread === 1 ? 'y' : 'ies'} from sellers`} /> : null}
-          {pickups.locationId && <NavButton icon={ClipboardCheck} label="Pickups" badge={pickups.count || null} active={activeView === 'pickups'} onClick={() => requestNavigate('pickups')} />}
+          {pickups.locationId && <NavButton icon={ClipboardCheck} label="Pickups" badge={(pickups.count || 0)+pickups.shelf.length || null} badgeTitle={(pickups.count || 0)+' pickups · '+pickups.shelf.length+' shelf checks'} active={activeView === 'pickups'} onClick={() => requestNavigate('pickups')} />}
           <NavButton icon={ReceiptText} label="Transactions" active={activeView === 'transactions'} onClick={() => requestNavigate('transactions')} />
           {storeFeatures.pawns_loans ? <NavButton icon={HandCoins} label="Pawns & Loans" active={activeView === 'pawns'} onClick={() => requestNavigate('pawns')} /> : null}
           <NavButton icon={BarChart3} label="Reports" active={activeView === 'reports'} onClick={() => requestNavigate('reports')} />
@@ -1315,6 +1315,7 @@ function App() {
         {activeView === 'myhr' ? <MyHRView session={authSession} onClockChange={refreshClockStatus} /> : null}
         </Suspense>
       </section>
+      {pickups.locationId && <ShelfAlert key={pickups.locationId} queue={pickups} hidden={!!stockToast} open={()=>requestNavigate('pickups')}/>}
       {stockToast ? (
         <div className="stock-toast" role="status">
           <strong>Favourite stock alert</strong>
